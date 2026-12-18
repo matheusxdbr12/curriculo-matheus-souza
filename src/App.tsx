@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AnimatePresence,
   MotionConfig,
@@ -9,7 +9,9 @@ import {
   Briefcase,
   Check,
   Copy,
+  Download,
   ExternalLink,
+  FileText,
   Gamepad2,
   Github,
   GraduationCap,
@@ -20,11 +22,14 @@ import {
   Phone,
   Play,
   Printer,
+  Search,
+  Share2,
   Shield,
   Sparkles,
   Swords,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
 import {
   PROFILE_CONSTANTS,
@@ -53,6 +58,12 @@ import {
   SaveCrystalSvg,
 } from "./components/ProjectPixelArt";
 import { playCoinSfx, playJumpSfx, playStageSfx } from "./lib/retroAudio";
+import {
+  buildShareableUrl,
+  persistPreferences,
+  resolveInitialState,
+  syncUrlState,
+} from "./lib/urlState";
 
 const THEME_OPTIONS: Array<{
   id: ThemeMode;
@@ -66,24 +77,47 @@ const THEME_OPTIONS: Array<{
 
 export default function App() {
   const prefersReduced = useReducedMotion();
-  const [lang, setLang] = useState<Lang>("pt");
-  const [mode, setMode] = useState<ThemeMode>("hybrid");
-  const [activeTab, setActiveTab] = useState<TabId>("start");
+  const [initialState] = useState(() => resolveInitialState());
+  const [lang, setLang] = useState<Lang>(initialState.lang);
+  const [mode, setMode] = useState<ThemeMode>(initialState.mode);
+  const [activeTab, setActiveTab] = useState<TabId>(initialState.tab);
   const [direction, setDirection] = useState<1 | -1>(1);
   const [facing, setFacing] = useState<"left" | "right">("right");
-  const [avatarPose, setAvatarPose] = useState<AvatarPose>("idle");
+  const [avatarPose, setAvatarPose] = useState<AvatarPose>(
+    initialState.tab === "contact" ? "victory" : "idle"
+  );
   const [travelDurationSec, setTravelDurationSec] = useState(0.76);
   const [sfxEnabled, setSfxEnabled] = useState(false);
   const [bgPaused, setBgPaused] = useState(false);
   const [coins, setCoins] = useState(40);
   const [speechIdx, setSpeechIdx] = useState(0);
   const [emailCopied, setEmailCopied] = useState(false);
+  const [linkShared, setLinkShared] = useState(false);
+  const [pitchCopied, setPitchCopied] = useState(false);
+  const [skillQuery, setSkillQuery] = useState("");
+  const [selectedSkill, setSelectedSkill] = useState<string | null>(null);
   const [liveStatus, setLiveStatus] = useState("");
   const poseTimerRef = useRef<number | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const content = RESUME_CONTENT[lang];
   const locationText =
     lang === "pt" ? PROFILE_CONSTANTS.locationPt : PROFILE_CONSTANTS.locationEn;
+  const officialPdfHref =
+    lang === "pt"
+      ? "./cv/Curriculo-Matheus-de-Souza-PT.pdf"
+      : "./cv/Curriculum-Matheus-de-Souza-EN.pdf";
+  const officialPdfName =
+    lang === "pt"
+      ? "Curriculo-Matheus-de-Souza-PT.pdf"
+      : "Curriculum-Matheus-de-Souza-EN.pdf";
+
+  // Persiste preferencias no localStorage e sincroniza URL (?mode=&lang=#tab) + <html lang>
+  useEffect(() => {
+    persistPreferences(mode, lang);
+    syncUrlState(mode, lang, activeTab);
+    document.documentElement.lang = lang === "pt" ? "pt-BR" : "en";
+  }, [mode, lang, activeTab]);
 
   const schedulePoseReset = useCallback(
     (delayMs: number, fallback: AvatarPose = "idle") => {
@@ -208,6 +242,114 @@ export default function App() {
       // fallback silencioso
     }
   };
+
+  const handleShareResume = async () => {
+    const shareUrl = buildShareableUrl(mode, lang, activeTab);
+    const shareTitle = `${PROFILE_CONSTANTS.shortName} — ${
+      lang === "pt" ? "Currículo Interativo 16-Bits" : "16-Bit Interactive Resume"
+    }`;
+    try {
+      if (typeof navigator !== "undefined" && navigator.share) {
+        await navigator.share({
+          title: shareTitle,
+          text: content.roleHeadline,
+          url: shareUrl,
+        });
+      } else {
+        await navigator.clipboard.writeText(shareUrl);
+      }
+      setLinkShared(true);
+      setLiveStatus(lang === "pt" ? "Link copiado!" : "Link copied!");
+      playCoinSfx(sfxEnabled);
+      window.setTimeout(() => setLinkShared(false), 2200);
+    } catch {
+      // usuario cancelou share nativo
+    }
+  };
+
+  const handleCopyRecruiterPitch = async () => {
+    const shareUrl = buildShareableUrl(mode, lang, "start");
+    const pitch =
+      lang === "pt"
+        ? `${PROFILE_CONSTANTS.fullName}\n${content.roleHeadline}\n+4 anos em Suporte N1/N2, GLPI/ITSM, Active Directory, Windows Server e Gestão de Ativos | Pós em BI, Big Data & IA.\nCurrículo interativo: ${shareUrl}\nLinkedIn: ${PROFILE_CONSTANTS.linkedinUrl}\nWhatsApp: ${PROFILE_CONSTANTS.phoneDisplay} | E-mail: ${PROFILE_CONSTANTS.email}`
+        : `${PROFILE_CONSTANTS.fullName}\n${content.roleHeadline}\n4+ years in L1/L2 IT Support, GLPI/ITSM, Active Directory, Windows Server & Asset Management | Postgrad in BI, Big Data & AI.\nInteractive Resume: ${shareUrl}\nLinkedIn: ${PROFILE_CONSTANTS.linkedinUrl}\nPhone: ${PROFILE_CONSTANTS.phoneIntl} | Email: ${PROFILE_CONSTANTS.email}`;
+    try {
+      await navigator.clipboard.writeText(pitch);
+      setPitchCopied(true);
+      setLiveStatus(
+        lang === "pt"
+          ? "Resumo para recrutador copiado!"
+          : "Recruiter summary copied!"
+      );
+      playCoinSfx(sfxEnabled);
+      window.setTimeout(() => setPitchCopied(false), 2400);
+    } catch {
+      // fallback silencioso
+    }
+  };
+
+  // Gesto de swipe horizontal no celular para navegar entre fases
+  const handleTouchStart = (e: React.TouchEvent<HTMLElement>) => {
+    const t = e.touches[0];
+    if (t) {
+      touchStartRef.current = { x: t.clientX, y: t.clientY };
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLElement>) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    const t = e.changedTouches[0];
+    if (!start || !t) return;
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+    const idx = TAB_ORDER.indexOf(activeTab);
+    if (dx < 0 && idx < TAB_ORDER.length - 1) {
+      handleSelectTab(TAB_ORDER[idx + 1]);
+    } else if (dx > 0 && idx > 0) {
+      handleSelectTab(TAB_ORDER[idx - 1]);
+    }
+  };
+
+  // Filtro e cruzamento interativo de Skills -> Experiencias & Projetos
+  const normalizedQuery = skillQuery.trim().toLowerCase();
+  const filteredSkillGroups = useMemo(() => {
+    if (!normalizedQuery) return content.skillGroups;
+    return content.skillGroups
+      .map((g) => ({
+        ...g,
+        items: g.items.filter(
+          (item) =>
+            item.toLowerCase().includes(normalizedQuery) ||
+            g.title.toLowerCase().includes(normalizedQuery)
+        ),
+      }))
+      .filter((g) => g.items.length > 0);
+  }, [content.skillGroups, normalizedQuery]);
+
+  const skillEvidence = useMemo(() => {
+    if (!selectedSkill) return null;
+    const needle = selectedSkill.toLowerCase();
+    const tokens = needle.split(/[\s/&()]+/).filter((w) => w.length >= 2);
+    const matchText = (haystack: string) => {
+      const h = haystack.toLowerCase();
+      if (h.includes(needle)) return true;
+      return tokens.some((tok) => h.includes(tok));
+    };
+
+    const matchedExp = content.experiences.filter((exp) =>
+      matchText(
+        `${exp.company} ${exp.role} ${exp.tags.join(" ")} ${exp.highlights.join(" ")}`
+      )
+    );
+    const matchedProj = content.projects.filter((proj) =>
+      matchText(
+        `${proj.name} ${proj.tagline} ${proj.description} ${proj.stack.join(" ")}`
+      )
+    );
+    return { matchedExp, matchedProj };
+  }, [content.experiences, content.projects, selectedSkill]);
 
   const accentBadgeClass =
     mode === "mario"
@@ -426,21 +568,65 @@ export default function App() {
                 </button>
               )}
 
-              {/* Imprimir / PDF A4 */}
+              {/* Compartilhar / Copiar Link Direto */}
+              <button
+                type="button"
+                onClick={handleShareResume}
+                title={
+                  lang === "pt"
+                    ? "Compartilhar link direto (modo + idioma + aba)"
+                    : "Share direct link (theme + language + tab)"
+                }
+                aria-label={
+                  lang === "pt" ? "Compartilhar currículo" : "Share resume"
+                }
+                className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-[#111527]/95 border border-white/10 text-slate-300 hover:text-cyan-300 transition-colors cursor-pointer"
+              >
+                {linkShared ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                ) : (
+                  <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+              </button>
+
+              {/* Download Direto do PDF Oficial (PT ou EN) */}
+              <a
+                href={officialPdfHref}
+                download={officialPdfName}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold transition-colors shadow-sm"
+                title={
+                  lang === "pt"
+                    ? "Baixar currículo oficial em PDF (PT-BR)"
+                    : "Download official PDF resume (EN)"
+                }
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>PDF</span>
+              </a>
+
+              {/* Imprimir / Salvar Folha A4 */}
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white text-slate-950 hover:bg-slate-200 text-xs font-bold transition-colors cursor-pointer shadow-sm"
+                title={content.ui.downloadPdf}
+                aria-label={content.ui.downloadPdf}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white text-slate-950 hover:bg-slate-200 text-xs font-bold transition-colors cursor-pointer shadow-sm"
               >
                 <Printer className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{content.ui.downloadPdf}</span>
+                <span className="hidden sm:inline">
+                  {lang === "pt" ? "Imprimir" : "Print"}
+                </span>
               </button>
             </div>
           </div>
         </header>
 
-        {/* === CONTEÚDO INTERATIVO 16-BITS === */}
-        <main className="relative z-10 no-print max-w-5xl mx-auto px-4 py-6 pb-16">
+        {/* === CONTEÚDO INTERATIVO 16-BITS (com Swipe Mobile) === */}
+        <main
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+          className="relative z-10 no-print max-w-5xl mx-auto px-4 py-6 pb-16"
+        >
           {/* Trilho animado com o personagem Matheus 16-Bits + Abas */}
           <StageTrackRail
             activeTab={activeTab}
@@ -808,18 +994,110 @@ export default function App() {
                 </div>
               )}
 
-              {/* === ABA 3: SKILLS (INVENTORY + BARRAS XP SEGMENTADAS) === */}
+              {/* === ABA 3: SKILLS (INVENTORY + BUSCA + CRUZAMENTO INTERATIVO) === */}
               {activeTab === "skills" && (
                 <div className="space-y-5">
-                  <h2 className="text-xl sm:text-2xl font-black text-white flex items-center gap-2.5">
-                    <Swords className="w-5 h-5 text-amber-400" aria-hidden="true" />
-                    {lang === "pt"
-                      ? "Inventário de Skills & Árvore Técnica"
-                      : "Technical Skills & Inventory"}
-                  </h2>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <h2 className="text-xl sm:text-2xl font-black text-white flex items-center gap-2.5">
+                      <Swords className="w-5 h-5 text-amber-400" aria-hidden="true" />
+                      {lang === "pt"
+                        ? "Inventário de Skills & Árvore Técnica"
+                        : "Technical Skills & Inventory"}
+                    </h2>
+
+                    {/* Busca rapida de skills */}
+                    <div className="relative w-full sm:w-64">
+                      <Search
+                        className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="text"
+                        value={skillQuery}
+                        onChange={(e) => setSkillQuery(e.target.value)}
+                        placeholder={
+                          lang === "pt"
+                            ? "Filtrar skill (ex: GLPI, AD, SQL)..."
+                            : "Filter skill (e.g. GLPI, AD, SQL)..."
+                        }
+                        aria-label={
+                          lang === "pt" ? "Filtrar competências" : "Filter skills"
+                        }
+                        className="w-full bg-slate-950/85 border border-white/15 rounded-xl pl-8 pr-8 py-1.5 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
+                      />
+                      {skillQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setSkillQuery("")}
+                          aria-label={lang === "pt" ? "Limpar filtro" : "Clear filter"}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Painel de evidencias quando o recrutador clica em uma skill */}
+                  {selectedSkill && skillEvidence && (
+                    <RetroSpotlightPanel
+                      mode={mode}
+                      className="p-4 border-cyan-400/50"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="space-y-2">
+                          <p className="text-xs font-pixel-tag text-cyan-300">
+                            {lang === "pt"
+                              ? `ONDE APLIQUEI "${selectedSkill.toUpperCase()}":`
+                              : `WHERE I APPLIED "${selectedSkill.toUpperCase()}":`}
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            {skillEvidence.matchedExp.map((exp) => (
+                              <button
+                                key={exp.id}
+                                type="button"
+                                onClick={() => handleSelectTab("experience")}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/45 text-xs font-semibold text-emerald-100 cursor-pointer transition-colors"
+                              >
+                                <Briefcase className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>{exp.company}</span>
+                              </button>
+                            ))}
+                            {skillEvidence.matchedProj.map((proj) => (
+                              <button
+                                key={proj.id}
+                                type="button"
+                                onClick={() => handleSelectTab("projects")}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-500/20 hover:bg-violet-500/35 border border-violet-400/45 text-xs font-semibold text-violet-100 cursor-pointer transition-colors"
+                              >
+                                <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>{proj.name}</span>
+                              </button>
+                            ))}
+                            {skillEvidence.matchedExp.length === 0 &&
+                              skillEvidence.matchedProj.length === 0 && (
+                                <span className="text-xs text-slate-300">
+                                  {lang === "pt"
+                                    ? "Competência ativa no dia a dia de operações, infraestrutura e estudos."
+                                    : "Active core skill applied across daily IT operations and continuous study."}
+                                </span>
+                              )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedSkill(null)}
+                          aria-label={lang === "pt" ? "Fechar destaque" : "Close highlight"}
+                          className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                        >
+                          <X className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </RetroSpotlightPanel>
+                  )}
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {content.skillGroups.map((group, idx) => (
+                    {filteredSkillGroups.map((group, idx) => (
                       <motion.div
                         key={group.id}
                         initial={prefersReduced ? false : { opacity: 0, y: 12 }}
@@ -866,14 +1144,27 @@ export default function App() {
                           </div>
 
                           <div className="flex flex-wrap gap-1.5 pt-1">
-                            {group.items.map((skill) => (
-                              <span
-                                key={skill}
-                                className="px-2.5 py-1 rounded-lg bg-slate-950/80 border border-white/10 hover:border-cyan-400/50 text-xs font-medium text-slate-100 transition-colors"
-                              >
-                                {skill}
-                              </span>
-                            ))}
+                            {group.items.map((skill) => {
+                              const isPicked = selectedSkill === skill;
+                              return (
+                                <button
+                                  key={skill}
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedSkill(isPicked ? null : skill);
+                                    playCoinSfx(sfxEnabled);
+                                  }}
+                                  aria-pressed={isPicked}
+                                  className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                                    isPicked
+                                      ? "bg-cyan-500/25 border-cyan-300 text-white shadow-[0_0_12px_rgba(34,211,238,0.4)]"
+                                      : "bg-slate-950/80 border-white/10 hover:border-cyan-400/50 text-slate-100"
+                                  }`}
+                                >
+                                  {skill}
+                                </button>
+                              );
+                            })}
                           </div>
                         </RetroSpotlightPanel>
                       </motion.div>
@@ -1210,6 +1501,50 @@ export default function App() {
                             </p>
                           </div>
                         </a>
+
+                        <a
+                          href={officialPdfHref}
+                          download={officialPdfName}
+                          className="flex items-center justify-center sm:justify-start gap-3 p-3.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/45 text-amber-100 transition-all active:scale-[0.98]"
+                        >
+                          <Download className="w-5 h-5 text-amber-300" aria-hidden="true" />
+                          <div className="text-left">
+                            <p className="text-[10px] font-pixel-tag text-amber-300">
+                              {lang === "pt" ? "PDF OFICIAL" : "OFFICIAL PDF"}
+                            </p>
+                            <p className="text-xs font-bold">
+                              {lang === "pt"
+                                ? "Baixar Currículo (PT-BR)"
+                                : "Download Resume (EN)"}
+                            </p>
+                          </div>
+                        </a>
+
+                        <button
+                          type="button"
+                          onClick={handleCopyRecruiterPitch}
+                          className="flex items-center justify-center sm:justify-start gap-3 p-3.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/45 text-cyan-100 transition-all cursor-pointer active:scale-[0.98]"
+                        >
+                          {pitchCopied ? (
+                            <Check className="w-5 h-5 text-emerald-400" aria-hidden="true" />
+                          ) : (
+                            <FileText className="w-5 h-5 text-cyan-300" aria-hidden="true" />
+                          )}
+                          <div className="text-left">
+                            <p className="text-[10px] font-pixel-tag text-cyan-300">
+                              {pitchCopied
+                                ? lang === "pt"
+                                  ? "COPIADO!"
+                                  : "COPIED!"
+                                : "PITCH 1-CLIQUE"}
+                            </p>
+                            <p className="text-xs font-bold">
+                              {lang === "pt"
+                                ? "Copiar Resumo p/ Recrutador"
+                                : "Copy Recruiter Summary"}
+                            </p>
+                          </div>
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -1229,7 +1564,7 @@ export default function App() {
               </span>
               <span className="text-slate-500">•</span>
               <span className="font-pixel-tag text-[10px] text-cyan-300/90">
-                16-BIT EDITION v2.0
+                16-BIT EDITION v2.1
               </span>
             </div>
           </footer>

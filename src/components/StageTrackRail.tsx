@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import {
   Briefcase,
@@ -62,6 +62,19 @@ export function StageTrackRail({
 }: StageTrackRailProps) {
   const prefersReduced = useReducedMotion();
   const [coinPop, setCoinPop] = useState(false);
+  const tabButtonRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
+
+  // Centraliza automaticamente a aba ativa na barra horizontal em telas mobile
+  useEffect(() => {
+    const activeBtn = tabButtonRefs.current[activeTab];
+    if (activeBtn && typeof activeBtn.scrollIntoView === "function") {
+      activeBtn.scrollIntoView({
+        behavior: prefersReduced ? "auto" : "smooth",
+        inline: "center",
+        block: "nearest",
+      });
+    }
+  }, [activeTab, prefersReduced]);
 
   const activeIdx = TAB_ORDER.indexOf(activeTab);
   const progressPct = ((activeIdx + 0.5) / TAB_ORDER.length) * 100;
@@ -247,6 +260,9 @@ export function StageTrackRail({
           return (
             <button
               key={tabId}
+              ref={(el) => {
+                tabButtonRefs.current[tabId] = el;
+              }}
               type="button"
               onClick={() => onSelectTab(tabId)}
               aria-current={isActive ? "page" : undefined}
